@@ -1,5 +1,7 @@
-import { NextResponse } from 'next/server';
+import { randomUUID } from 'node:crypto';
+import { after, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
+import { portalDb, uuid } from '@/lib/portal-db';
 
 export const runtime = 'nodejs';
 
@@ -67,49 +69,24 @@ function hasMailConfig(): boolean {
   );
 }
 
-function hasCrmConfig(): boolean {
-  return Boolean(process.env.ESPOCRM_URL && process.env.ESPOCRM_API_KEY);
-}
-
-async function createEspoLead(lead: Lead): Promise<boolean> {
-  if (!hasCrmConfig()) return false;
-
-  try {
-    const response = await fetch(`${process.env.ESPOCRM_URL}/Lead`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Api-Key': process.env.ESPOCRM_API_KEY!,
-      },
-      body: JSON.stringify({
-        firstName: lead.firstName,
-        lastName: lead.lastName,
-        emailAddress: lead.email,
-        accountName: lead.company,
-        description: `Phone: ${lead.phone}\n\nMessage:\n${lead.message}`,
-        status: 'New Lead',
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-
-    if (response.ok) return true;
-    console.error('Unable to create lead in CRM:', response.status);
-  } catch (error) {
-    console.error('CRM lead delivery failed:', error);
+async function sendLeadEmails(lead: Lead): Promise<void> {
+  if (!hasMailConfig()) {
+    console.error('Website lead email is not configured.');
+    return;
   }
 
-  return false;
-}
-
-async function sendLeadEmails(lead: Lead): Promise<boolean> {
-  if (!hasMailConfig()) return false;
-
-  const transporter = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 587,
-    secure: false,
-    auth: { user: process.env.SMTP_EMAIL, pass: process.env.SMTP_PASSWORD },
-  });
+  const testPort = process.env.NODE_ENV !== 'production' ? Number(process.env.PORTAL_TEST_SMTP_PORT) : 0;
+  const transporter = nodemailer.createTransport(testPort > 0 && testPort < 65536
+    ? { host: '127.0.0.1', port: testPort, secure: false, ignoreTLS: true }
+    : {
+      host: 'smtp.gmail.com',
+      port: 587,
+      secure: false,
+      requireTLS: true,
+      auth: { user: process.env.SMTP_EMAIL, pass: process.env.SMTP_PASSWORD },
+      connectionTimeout: 10_000,
+      socketTimeout: 10_000,
+    });
 
   const safe = {
     firstName: escapeHtml(lead.firstName),
@@ -127,9 +104,9 @@ async function sendLeadEmails(lead: Lead): Promise<boolean> {
       subject: 'New Quote Request - Oliphant Removal',
       html: `<div style="font-family:Arial,sans-serif;padding:20px"><h2>New Quote Request</h2><p><strong>Name:</strong> ${safe.firstName} ${safe.lastName}</p><p><strong>Email:</strong> ${safe.email}</p><p><strong>Phone:</strong> ${safe.phone}</p><p><strong>Address/Company:</strong> ${safe.company}</p><p><strong>Message:</strong><br />${safe.message}</p></div>`,
     });
-  } catch (error) {
-    console.error('Admin lead email delivery failed:', error);
-    return false;
+  } catch {
+    console.error('Website lead notification email could not be sent.');
+    return;
   }
 
   try {
@@ -139,11 +116,9 @@ async function sendLeadEmails(lead: Lead): Promise<boolean> {
       subject: 'We Received Your Quote Request',
       html: `<div style="font-family:Arial,sans-serif;padding:20px"><h2>Thank You for Contacting Oliphant Removal</h2><p>Hello ${safe.firstName},</p><p>We received your quote request successfully.</p><p>Our team will review it and contact you shortly.</p><hr /><p><strong>Oliphant Removal</strong><br />Professional Tree Removal &amp; Cleanup Services</p></div>`,
     });
-  } catch (error) {
-    console.error('Customer confirmation email failed:', error);
+  } catch {
+    console.error('Website lead confirmation email could not be sent.');
   }
-
-  return true;
 }
 
 export async function POST(request: Request) {
@@ -177,12 +152,21 @@ export async function POST(request: Request) {
     );
   }
 
-  const [storedInCrm, emailed] = await Promise.all([
-    createEspoLead(lead),
-    sendLeadEmails(lead),
-  ]);
-
-  if (!storedInCrm && !emailed) {
+  const submissionId = request.headers.get('idempotency-key') ?? randomUUID();
+  if (!uuid(submissionId)) {
+    return NextResponse.json({ success: false, error: 'Invalid request.' }, { status: 400 });
+  }
+  try {
+    const sql = portalDb();
+    const [inserted] = await sql`
+      INSERT INTO crm_website_leads (id, first_name, last_name, email, phone, company, message)
+      VALUES (${submissionId}, ${lead.firstName}, ${lead.lastName}, ${lead.email}, ${lead.phone}, ${lead.company}, ${lead.message})
+      ON CONFLICT (id) DO NOTHING
+      RETURNING id
+    `;
+    if (inserted) after(() => sendLeadEmails(lead));
+  } catch {
+    console.error('Website lead could not be saved to the CRM.');
     return NextResponse.json(
       { success: false, error: 'We could not submit your request. Please call us directly.' },
       { status: 503 },
@@ -191,4 +175,3 @@ export async function POST(request: Request) {
 
   return NextResponse.json({ success: true });
 }
-

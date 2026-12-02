@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import type { WebsiteContent } from "@/lib/website-content";
 
 type HomePageProps = {
@@ -11,6 +11,7 @@ export default function HomePage({ content }: HomePageProps) {
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState("");
+  const submission = useRef<{ key: string; body: string } | null>(null);
   const [formData, setFormData] = useState({
     firstName: "",
     lastName: "",
@@ -32,10 +33,12 @@ export default function HomePage({ content }: HomePageProps) {
     setError("");
 
     try {
+      const body = JSON.stringify(formData);
+      if (submission.current?.body !== body) submission.current = { key: crypto.randomUUID(), body };
       const response = await fetch("/api/lead", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": submission.current.key },
+        body,
       });
       if (!response.ok) {
         const body: unknown = await response.json().catch(() => null);
@@ -44,6 +47,7 @@ export default function HomePage({ content }: HomePageProps) {
           : "We could not send your request. Please call us instead.";
         throw new Error(message);
       }
+      submission.current = null;
       setSuccess(true);
       setFormData({ firstName: "", lastName: "", email: "", phone: "", company: "", message: "" });
     } catch (submitError) {
@@ -146,4 +150,3 @@ export default function HomePage({ content }: HomePageProps) {
     </section>
   </main>;
 }
-

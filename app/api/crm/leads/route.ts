@@ -1,94 +1,47 @@
 import { NextResponse } from "next/server";
 import { privateHeaders } from "@/lib/crm-auth";
 import { currentCrmActor } from "@/lib/crm-team-auth";
+import { portalDb } from "@/lib/portal-db";
 
 export const runtime = "nodejs";
 
-const MAX_RESPONSE_BYTES = 1_000_000;
-const MAX_LEADS = 50;
-
-type RecordValue = Record<string, unknown>;
-
-function isRecord(value: unknown): value is RecordValue {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function text(value: unknown, maximum: number): string {
-  return typeof value === "string" ? value.trim().slice(0, maximum) : "";
-}
-
-function normalizeLead(value: RecordValue) {
-  const firstName = text(value.firstName, 100);
-  const lastName = text(value.lastName, 100);
-  const name = [firstName, lastName].filter(Boolean).join(" ") || text(value.name, 200) || "Website lead";
-
-  return {
-    id: text(value.id, 160),
-    name,
-    email: text(value.emailAddress ?? value.email, 254),
-    phone: text(value.phoneNumber ?? value.phone, 80),
-    company: text(value.accountName, 300),
-    description: text(value.description, 5_000),
-    status: text(value.status, 100) || "New lead",
-    createdAt: text(value.createdAt, 80),
-  };
-}
+const PAGE_SIZE = 50;
+const MAX_SEQUENCE = BigInt("9223372036854775807");
 
 function response(payload: unknown, status = 200) {
   return NextResponse.json(payload, { status, headers: privateHeaders });
 }
 
-export async function GET() {
-  if (!(await currentCrmActor())) {
-    return new NextResponse("Unauthorized", { status: 401, headers: privateHeaders });
-  }
-
-  const crmUrl = process.env.ESPOCRM_URL;
-  const apiKey = process.env.ESPOCRM_API_KEY;
-  if (!crmUrl || !apiKey) {
-    return response({ error: "Website lead syncing is not configured yet." }, 503);
-  }
-
-  let endpoint: URL;
+export async function GET(request: Request) {
   try {
-    const base = new URL(crmUrl);
-    if (!/^https?:$/.test(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error("invalid CRM URL");
-    endpoint = new URL(`${base.toString().replace(/\/$/, "")}/Lead`);
-    endpoint.searchParams.set("maxSize", String(MAX_LEADS));
-    endpoint.searchParams.set("orderBy", "createdAt");
-    endpoint.searchParams.set("order", "desc");
-    endpoint.searchParams.set("select", "id,firstName,lastName,emailAddress,phoneNumber,accountName,status,description,createdAt");
+    if (!(await currentCrmActor())) return response({ error: "Sign in to view website leads." }, 401);
+
+    const before = new URL(request.url).searchParams.get("before");
+    if (before !== null && (!/^[1-9][0-9]{0,18}$/.test(before) || BigInt(before) > MAX_SEQUENCE)) {
+      return response({ error: "Invalid website lead page." }, 400);
+    }
+
+    const sql = portalDb();
+    const rows = await sql`
+      SELECT id, sequence::text AS cursor, first_name, last_name, email, phone, company, message, created_at
+      FROM crm_website_leads
+      WHERE ${before}::bigint IS NULL OR sequence < ${before}::bigint
+      ORDER BY sequence DESC
+      LIMIT ${PAGE_SIZE + 1}
+    `;
+    const page = rows.slice(0, PAGE_SIZE);
+    const list = page.map((row) => ({
+      id: row.id,
+      name: `${row.first_name} ${row.last_name}`,
+      email: row.email,
+      phone: row.phone,
+      company: row.company,
+      description: row.message,
+      status: "New lead",
+      createdAt: new Date(row.created_at).toISOString(),
+    }));
+    return response({ list, nextCursor: rows.length > PAGE_SIZE ? page[PAGE_SIZE - 1].cursor : null });
   } catch {
-    return response({ error: "Website lead syncing is unavailable right now." }, 503);
-  }
-
-  try {
-    const upstream = await fetch(endpoint, {
-      headers: { Accept: "application/json", "X-Api-Key": apiKey },
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!upstream.ok) {
-      console.error("Website lead sync failed:", upstream.status);
-      return response({ error: "Website lead syncing is unavailable right now." }, 503);
-    }
-    const declaredLength = Number(upstream.headers.get("content-length"));
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
-      return response({ error: "Website lead response was too large." }, 503);
-    }
-
-    const payload: unknown = await upstream.json();
-    if (!isRecord(payload) || !Array.isArray(payload.list)) {
-      return response({ error: "Website lead syncing returned an unexpected response." }, 503);
-    }
-    const list = payload.list.filter(isRecord).slice(0, MAX_LEADS).map(normalizeLead).filter((lead) => lead.id);
-    const total = typeof payload.total === "number" && Number.isFinite(payload.total) && payload.total >= 0
-      ? Math.floor(payload.total)
-      : list.length;
-
-    return response({ list, total });
-  } catch {
-    return response({ error: "Website lead syncing is unavailable right now." }, 503);
+    return response({ error: "Website leads could not be loaded. Try again shortly." }, 503);
   }
 }

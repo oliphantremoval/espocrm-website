@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { neon } from '@neondatabase/serverless';
 
-const tables = ['crm_team_members', 'crm_team_login_links', 'crm_team_sessions', 'crm_team_rate_limits', 'crm_workspace'];
+const schemas = ['crm-team.sql', 'crm-workspace.sql', 'website-leads.sql'];
+const tables = ['crm_team_members', 'crm_team_login_links', 'crm_team_sessions', 'crm_team_rate_limits', 'crm_workspace', 'crm_website_leads'];
 const args = process.argv.slice(2);
 const install = args.length === 1 && args[0] === '--install';
 if (args.length && !install) throw new Error('Usage: node scripts/crm-db-check.mjs [--install]');
@@ -41,9 +42,9 @@ try {
   }
   const sql = neon(databaseUrl, { fetchOptions: { signal: AbortSignal.timeout(20_000) } });
   if (install) {
-    const schemas = await Promise.all(['crm-team.sql', 'crm-workspace.sql'].map((file) =>
+    const definitions = await Promise.all(schemas.map((file) =>
       readFile(new URL(`../docs/sql/${file}`, import.meta.url), 'utf8')));
-    const statements = schemas.flatMap((schema) => schema.replace(/^\s*--.*$/gm, '').split(';').map((part) => part.trim()).filter(Boolean));
+    const statements = definitions.flatMap((schema) => schema.replace(/^\s*--.*$/gm, '').split(';').map((part) => part.trim()).filter(Boolean));
     await sql.transaction(statements.map((statement) => sql.query(statement)));
   }
   const rows = await sql`
@@ -57,7 +58,7 @@ try {
     console.error(`CRM tables missing: ${missing.join(', ')}`);
     process.exitCode = 1;
   } else {
-    console.log('CRM team and shared workspace tables are ready.');
+    console.log('CRM team, shared workspace, and website lead tables are ready.');
   }
 } catch (error) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? ` (${error.code})` : '';

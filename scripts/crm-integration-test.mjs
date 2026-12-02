@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
@@ -18,6 +18,7 @@ const inbox = [];
 const ownerEmail = 'crm-owner@example.invalid';
 const coOwnerEmail = 'crm-co-owner@example.invalid';
 const managerEmail = 'crm-manager@example.invalid';
+const notificationEmail = 'quote-notifications@example.invalid';
 const ownerSecret = randomBytes(48).toString('base64url');
 const ownerCookie = 'oliphant-crm-session=' + createEmailSession({ ownerEmail, sessionSecret: ownerSecret });
 const databaseUrl = 'postgresql://local:local@ep-crm-test.crm-test.invalid/crm_test';
@@ -98,7 +99,7 @@ async function waitForMail(email, pattern, index = 0) {
 }
 
 try {
-  for (const file of ['crm-team.sql', 'crm-workspace.sql', 'customer-portal.sql']) {
+  for (const file of ['crm-team.sql', 'crm-workspace.sql', 'customer-portal.sql', 'website-leads.sql']) {
     await database.exec(await readFile(new URL('../docs/sql/' + file, import.meta.url), 'utf8'));
   }
   const sqlPort = await listen(createSqlBridge());
@@ -132,6 +133,7 @@ try {
       CRM_PUBLIC_URL: publicHost,
       SMTP_EMAIL: 'sender@example.invalid',
       SMTP_PASSWORD: 'test-only',
+      NOTIFICATION_EMAIL: notificationEmail,
       PORTAL_TEST_SMTP_PORT: String(smtpPort),
       NEXT_TELEMETRY_DISABLED: '1',
     },
@@ -140,9 +142,10 @@ try {
     stream.on('data', (chunk) => { serverOutput = (serverOutput + chunk).slice(-12000); });
   }
 
-  function call(path, { method = 'GET', cookie, json, form, origin = base } = {}) {
+  function call(path, { method = 'GET', cookie, json, form, origin = base, idempotencyKey } = {}) {
     const headers = { Origin: origin };
     if (cookie) headers.Cookie = cookie;
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     let body;
     if (json !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -175,6 +178,7 @@ try {
   }
 
   const teamPath = '/api/crm/team';
+  const leadsPath = '/api/crm/leads';
   const teamVerifyPath = '/crm/auth/team-verify';
   const workspacePath = '/api/crm/workspace';
   const newMember = (email, role) => ({ name: role === 'manager' ? 'Test Manager' : 'Test Co-owner', email, role });
@@ -201,6 +205,7 @@ try {
   }
 
   await expectStatus(teamPath, 401);
+  await expectStatus(leadsPath, 401);
   await expectStatus(workspacePath, 401);
   await expectStatus(workspacePath, 403, { method: 'PUT', cookie: ownerCookie, json: {}, origin: publicHost });
   assert.deepEqual(await getWorkspace(ownerCookie), { state: null, revision: null });
@@ -228,6 +233,23 @@ try {
   await expectStatus(teamPath, 403, managerOptions);
   await expectStatus('/api/crm/website', 403, { ...managerOptions, method: 'PUT', json: {} });
   await expectStatus('/api/crm/portal/customers', 200, managerOptions);
+  const leadRequest = {
+    firstName: 'Retry', lastName: 'Customer', email: 'quote-retry@example.invalid', phone: '810-555-0110', company: 'Example address', message: 'A large branch needs pickup.',
+  };
+  const leadOptions = { method: 'POST', json: leadRequest, idempotencyKey: randomUUID() };
+  const deliveries = await Promise.all([call('/api/lead', leadOptions), call('/api/lead', leadOptions)]);
+  assert.ok(deliveries.every((response) => response.status === 200));
+  const leadInbox = await (await expectStatus(leadsPath, 200, managerOptions)).json();
+  assert.equal(leadInbox.nextCursor, null);
+  assert.equal(leadInbox.list.length, 1);
+  assert.equal(leadInbox.list[0].email, leadRequest.email);
+  assert.equal(leadInbox.list[0].phone, leadRequest.phone);
+  assert.equal(leadInbox.list[0].description, leadRequest.message);
+  await waitForMail(notificationEmail, /Retry Customer/);
+  await waitForMail(leadRequest.email, /We Received Your Quote Request/);
+  assert.equal(inbox.filter((message) => message.recipient.includes(notificationEmail)).length, 1);
+  assert.equal(inbox.filter((message) => message.recipient.includes(leadRequest.email)).length, 1);
+  await expectStatus(leadsPath + '?before=9999999999999999999', 400, managerOptions);
   assert.deepEqual(await getWorkspace(managerSession.cookie), { state: null, revision: null });
   assert.equal((await putWorkspace(managerSession.cookie, createEmptyState(), null)).status, 403);
   assert.equal((await putWorkspace(ownerCookie, { ...createEmptyState(), demo: true }, null)).status, 400);
@@ -299,6 +321,25 @@ try {
       await ownerPage.getByText(browserInviteEmail, { exact: true }).waitFor();
       await ownerPage.getByRole('button', { name: 'Send invitation to Browser Test Co-owner' }).click();
       await waitForMail(browserInviteEmail, /\/crm\/login/);
+      const quotePage = await browser.newPage();
+      await quotePage.goto(base + '/#quote');
+      const quoteForm = quotePage.locator('#quote form');
+      await quoteForm.getByPlaceholder('First Name').fill('Browser');
+      await quoteForm.getByPlaceholder('Last Name').fill('Quote');
+      await quoteForm.getByPlaceholder('Email Address').fill('quote-browser@example.invalid');
+      await quoteForm.getByPlaceholder('Phone Number').fill('810-555-0109');
+      await quoteForm.getByPlaceholder('Address or Company').fill('Test address');
+      await quoteForm.getByPlaceholder('Tell us what needs removed').fill('Please quote a fallen tree.');
+      await quoteForm.getByRole('button').click();
+      await quotePage.getByRole('status').getByText('Your request was submitted successfully.').waitFor();
+      await quotePage.close();
+      await ownerPage.getByRole('navigation', { name: 'CRM navigation' }).getByRole('button', { name: /^Leads & jobs/ }).click();
+      await ownerPage.getByRole('heading', { name: 'Website lead inbox' }).waitFor();
+      await ownerPage.getByText('Browser Quote', { exact: true }).waitFor();
+      await ownerPage.getByText('Please quote a fallen tree.').waitFor();
+      await waitForMail(notificationEmail, /Browser Quote/);
+      await waitForMail('quote-browser@example.invalid', /We Received Your Quote Request/);
+      console.log('PASS: submitting the website quote form adds the request to the owner inbox and sends both emails.');
       await ownerContext.close();
 
       const managerPage = await browser.newPage();
@@ -358,6 +399,19 @@ try {
       await browser.close();
     }
   }
+  await database.exec(`
+    INSERT INTO crm_website_leads (id, first_name, last_name, email, phone, company, message)
+    SELECT gen_random_uuid(), 'Pagination', 'Fixture', 'fixture@example.invalid', '810-555-0100', '', 'Test quote'
+    FROM generate_series(1, 50);
+  `);
+  const newer = await (await expectStatus(leadsPath, 200, { cookie: ownerCookie })).json();
+  assert.equal(newer.list.length, 50);
+  assert.ok(newer.nextCursor);
+  const older = await (await expectStatus(leadsPath + '?before=' + newer.nextCursor, 200, { cookie: ownerCookie })).json();
+  assert.ok(older.list.some((lead) => lead.email === leadRequest.email));
+  assert.equal(older.nextCursor, null);
+  assert.equal(new Set([...newer.list, ...older.list].map((lead) => lead.id)).size, newer.list.length + older.list.length);
+  console.log('PASS: staff-only inbox access, retry deduplication, email delivery, and access to older requests.');
 } catch (error) {
   console.error(error.message);
   console.error(serverOutput.replace(/token=[A-Za-z0-9_-]{43}/g, 'token=[redacted]'));
@@ -370,4 +424,3 @@ try {
   }
   await database.close();
 }
-
