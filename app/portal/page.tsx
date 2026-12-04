@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function CustomerPortal() {
-  return <PortalDashboard />;
+export default async function CustomerPortal({ searchParams }: { searchParams: Promise<{ invoice?: string }> }) {
+  const { invoice } = await searchParams;
+  return <PortalDashboard invoiceUnavailable={invoice === "unavailable"} />;
 }
-

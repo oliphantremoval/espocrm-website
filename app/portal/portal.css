@@ -26,6 +26,7 @@
 .portal-welcome h1, .portal-state h1 { margin: 8px 0 5px; font-size: clamp(29px, 4vw, 38px); letter-spacing: -1.2px; line-height: 1.2; }
 .portal-welcome > div > p:last-child, .portal-state p { color: var(--portal-muted); font-size: 13px; }
 .portal-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(270px, 1fr); gap: 22px; align-items: start; }
+.portal-main-column { display: grid; min-width: 0; gap: 22px; }
 .portal-side { display: grid; gap: 20px; }
 .portal-card { min-width: 0; border: 1px solid var(--portal-line); border-radius: 12px; background: white; overflow: hidden; }
 .portal-card-heading { display: flex; justify-content: space-between; align-items: center; gap: 15px; padding: 23px 25px; border-bottom: 1px solid #eef1ea; }
@@ -38,6 +39,17 @@
 .portal-service { color: #849477; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .7px; }
 .portal-job h3 { margin-top: 4px; font-size: 15px; }
 .portal-status { flex: 0 0 auto; padding: 5px 9px; border-radius: 5px; background: #edf6e9; color: #4e7d52; font-size: 10px; font-weight: 600; }
+.portal-invoice-title { min-width: 0; }
+.portal-invoice-title h3 { overflow-wrap: anywhere; }
+.portal-invoice-status.is-open { color: #79530d; background: #fff4d8; }
+.portal-invoice-status.is-processing { color: #345d81; background: #e7f2fb; }
+.portal-invoice-status.is-void, .portal-invoice-status.is-uncollectible { color: #565d57; background: #f0f2ef; }
+.portal-invoice-details { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 15px 0; }
+.portal-invoice-details dt { color: #5c7062; font-size: 11px; }
+.portal-invoice-details dd { margin: 3px 0 0; font-size: 13px; font-weight: 600; }
+.portal-invoice-message { padding: 20px 25px; color: #5c7062; font-size: 12px; }
+.portal-card-heading .portal-button:disabled { cursor: wait; opacity: .65; }
+.portal-card-heading .portal-button { flex-shrink: 0; }
 .portal-job-date { display: flex; gap: 8px; align-items: center; margin-top: 12px; color: #7f8d80; font-size: 11px; }
 .portal-description { margin-top: 12px !important; color: #67776b; font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .portal-empty { padding: 58px 28px; text-align: center; }
@@ -78,6 +90,5 @@
 .portal-login-footer { display: flex; justify-content: space-between; gap: 12px; padding: 17px 30px; border-top: 1px solid #edf1eb; color: #97a398; font-size: 10px; }
 .portal-login-footer a:hover { color: #315e3d; text-decoration: underline; }
 @media(max-width: 760px) { .portal-content { padding: 36px 18px 30px; } .portal-header-inner { padding: 15px 18px; } .portal-grid { grid-template-columns: 1fr; } .portal-welcome { align-items: start; flex-direction: column; } .portal-welcome h1 { font-size: 30px; } .portal-card-heading, .portal-job { padding-left: 20px; padding-right: 20px; } }
-@media(max-width: 400px) { .portal-login-body { padding: 28px 24px 32px; } .portal-login-card > .portal-brand { padding: 21px 24px; } .portal-job-heading { flex-wrap: wrap; } }
+@media(max-width: 400px) { .portal-login-body { padding: 28px 24px 32px; } .portal-login-card > .portal-brand { padding: 21px 24px; } .portal-job-heading, .portal-card-heading { flex-wrap: wrap; } }
 @media(prefers-reduced-motion: reduce) { .portal-button { transition: none; } }
-

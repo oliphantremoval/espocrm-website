@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import type { Customer, Job } from "./model";
+import PortalInvoicesPanel from "./portal-invoices-panel";
 
 type PortalCustomer = {
   id: string;
@@ -43,8 +44,7 @@ function field(form: FormData, key: string): string {
   return String(form.get(key) ?? "").trim();
 }
 
-/** Owner-only portal management, backed by the protected portal API. */
-export default function PortalManagement({ localCustomers, localJobs }: { localCustomers: Customer[]; localJobs: Job[] }) {
+export default function PortalManagement({ localCustomers, localJobs, invoiceDueDays }: { localCustomers: Customer[]; localJobs: Job[]; invoiceDueDays: number }) {
   const [customers, setCustomers] = useState<PortalCustomer[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [jobs, setJobs] = useState<PortalJob[]>([]);
@@ -257,5 +257,6 @@ export default function PortalManagement({ localCustomers, localJobs }: { localC
         <label className="crm-field crm-field-wide"><span>Customer-facing details</span><textarea name="description" rows={3} maxLength={2000} placeholder="Details you want this customer to see" defaultValue={editingJob?.description ?? ""} /></label>
       </div><div className="crm-settings-actions">{editingJob && <button type="button" className="crm-button is-secondary" disabled={working} onClick={() => setEditingJob(null)}>Cancel edit</button>}<button type="submit" className="crm-button is-primary" disabled={working || loadingJobs}>{editingJob ? "Save changes" : "Share job"}</button></div></form>
     </section>}
+    {selected && <PortalInvoicesPanel key={selected.id} customerId={selected.id} customerName={selected.name} enabled={selected.enabled} invoiceDueDays={invoiceDueDays} request={request} />}
   </div>;
 }

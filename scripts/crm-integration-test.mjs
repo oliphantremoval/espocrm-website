@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createEmailSession } from '../lib/crm-auth-core.ts';
 import { createEmptyState } from '../app/crm/model.ts';
+import { createStripeTestFixture, signStripeTestEvent, stripeTestPreload } from './stripe-test-fixture.mjs';
 
 // Use a temporary PostgreSQL database in-process. Install @electric-sql/pglite
 // locally or pass its entry point as the first argument. No cloud URL is read.
@@ -23,6 +24,9 @@ const ownerSecret = randomBytes(48).toString('base64url');
 const ownerCookie = 'oliphant-crm-session=' + createEmailSession({ ownerEmail, sessionSecret: ownerSecret });
 const databaseUrl = 'postgresql://local:local@ep-crm-test.crm-test.invalid/crm_test';
 const publicHost = 'https://oliphant-crm-test.example.invalid';
+const stripeKey = ['rk', 'test', randomBytes(24).toString('hex')].join('_');
+const webhookSecret = ['whsec', randomBytes(24).toString('hex')].join('_');
+const stripe = createStripeTestFixture(stripeKey);
 const servers = [];
 let app;
 let serverOutput = '';
@@ -99,11 +103,12 @@ async function waitForMail(email, pattern, index = 0) {
 }
 
 try {
-  for (const file of ['crm-team.sql', 'crm-workspace.sql', 'customer-portal.sql', 'website-leads.sql']) {
+  for (const file of ['crm-team.sql', 'crm-workspace.sql', 'customer-portal.sql', 'website-leads.sql', 'portal-invoices.sql']) {
     await database.exec(await readFile(new URL('../docs/sql/' + file, import.meta.url), 'utf8'));
   }
   const sqlPort = await listen(createSqlBridge());
   const smtpPort = await listen(createMailbox());
+  const stripePort = await listen(stripe.server);
   const portReservation = createServer();
   const port = await listen(portReservation, 'localhost');
   await new Promise((resolve) => portReservation.close(resolve));
@@ -115,7 +120,8 @@ try {
     'const fetchBefore = globalThis.fetch;',
     'globalThis.fetch = (input, init) => fetchBefore(',
     'String(input) === "https://api.crm-test.invalid/sql" ? "http://127.0.0.1:' + sqlPort + '/sql" : input, init);',
-  ].join('');
+    stripeTestPreload(stripePort),
+  ].join('\n');
   const nodeOptions = '--import=data:text/javascript,' + encodeURIComponent(preload);
   app = spawn(process.execPath, [cli, 'dev', '--hostname', 'localhost', '--port', String(port)], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
@@ -135,6 +141,8 @@ try {
       SMTP_PASSWORD: 'test-only',
       NOTIFICATION_EMAIL: notificationEmail,
       PORTAL_TEST_SMTP_PORT: String(smtpPort),
+      STRIPE_SECRET_KEY: stripeKey,
+      STRIPE_WEBHOOK_SECRET: webhookSecret,
       NEXT_TELEMETRY_DISABLED: '1',
     },
   });
@@ -233,6 +241,114 @@ try {
   await expectStatus(teamPath, 403, managerOptions);
   await expectStatus('/api/crm/website', 403, { ...managerOptions, method: 'PUT', json: {} });
   await expectStatus('/api/crm/portal/customers', 200, managerOptions);
+
+  const customerInvoicesPath = '/api/portal/invoices';
+  await expectStatus(customerInvoicesPath, 401);
+  const billingCustomersPath = '/api/crm/portal/customers';
+  async function addBillingCustomer(name, email) {
+    const options = { cookie: ownerCookie };
+    const { customer } = await (await expectStatus(billingCustomersPath, 201, {
+      ...options, method: 'POST', json: { name, email, phone: '', address: '' },
+    })).json();
+    await expectStatus(billingCustomersPath + '/' + customer.id, 200, {
+      ...options, method: 'PATCH', json: { enabled: true },
+    });
+    return customer;
+  }
+  async function billablePortalSession(email) {
+    await expectStatus('/api/portal/auth/request-link', 303, { method: 'POST', form: { email } });
+    const [, token] = await waitForMail(email, /\/api\/portal\/auth\/verify\?token=([A-Za-z0-9_-]{43})/);
+    const result = await expectStatus('/api/portal/auth/verify', 303, { method: 'POST', form: { token } });
+    assert.equal(new URL(result.headers.get('location'), base).pathname, '/portal');
+    return { cookie: (result.headers.get('set-cookie') ?? '').split(';')[0] };
+  }
+  const billingCustomer = await addBillingCustomer('First Billing Test', 'billing-first@example.invalid');
+  const secondCustomer = await addBillingCustomer('Second Billing Test', 'billing-second@example.invalid');
+  const staffInvoicesPath = billingCustomersPath + '/' + billingCustomer.id + '/invoices';
+  const draftInvoice = {
+    id: randomUUID(), description: 'Oak removal and cleanup', amountCents: 17425,
+    dueDate: new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10),
+  };
+  await expectStatus(staffInvoicesPath, 401);
+  await expectStatus(staffInvoicesPath, 403, { ...managerOptions, method: 'POST', json: draftInvoice });
+  const invoiceRead = await (await expectStatus(staffInvoicesPath, 200, managerOptions)).json();
+  assert.equal(invoiceRead.canPublish, false);
+  assert.deepEqual(invoiceRead.invoices, []);
+  const coOwnerRead = await (await expectStatus(staffInvoicesPath, 200, { cookie: coOwnerSession.cookie })).json();
+  assert.equal(coOwnerRead.canPublish, true);
+  assert.equal(coOwnerRead.paymentsReady, true);
+  const ownerInvoiceOptions = { cookie: ownerCookie, method: 'POST', json: draftInvoice };
+  await expectStatus(staffInvoicesPath, 403, { ...ownerInvoiceOptions, origin: publicHost });
+  await expectStatus(staffInvoicesPath, 400, { ...ownerInvoiceOptions, json: { ...draftInvoice, amountCents: 0 } });
+  const issued = await call(staffInvoicesPath, ownerInvoiceOptions);
+  assert.ok([200, 201].includes(issued.status), 'The owner can publish an invoice.');
+  const { invoice } = await issued.json();
+  assert.equal(invoice.id, draftInvoice.id);
+  assert.equal(invoice.description, draftInvoice.description);
+  assert.equal(invoice.amountCents, draftInvoice.amountCents);
+  assert.equal(invoice.amountRemainingCents, draftInvoice.amountCents);
+  assert.equal(invoice.status, 'open');
+  assert.equal(invoice.dueDate, draftInvoice.dueDate);
+  assert.match(invoice.hostedUrl, /^https:\/\/invoice\.stripe\.com\//);
+  const retried = await call(staffInvoicesPath, ownerInvoiceOptions);
+  assert.ok([200, 201].includes(retried.status), 'A successful publish can be retried.');
+  assert.equal((await retried.json()).invoice.id, invoice.id);
+  await expectStatus(staffInvoicesPath, 409, { ...ownerInvoiceOptions, json: { ...draftInvoice, amountCents: 17500 } });
+  assert.equal(stripe.customers.size, 1);
+  assert.equal(stripe.invoices.size, 1);
+  assert.equal(stripe.items.length, 1);
+  assert.equal(stripe.items[0].amount, draftInvoice.amountCents);
+  const [remoteInvoice] = stripe.invoices.values();
+  assert.equal(remoteInvoice.collection_method, 'send_invoice');
+  assert.equal(remoteInvoice.auto_advance, false);
+  assert.equal(remoteInvoice.metadata.portal_invoice_id, invoice.id);
+  const firstPortal = await billablePortalSession(billingCustomer.email);
+  const secondPortal = await billablePortalSession(secondCustomer.email);
+  const customerBills = await (await expectStatus(customerInvoicesPath, 200, firstPortal)).json();
+  assert.equal(customerBills.invoices.length, 1);
+  assert.equal(customerBills.invoices[0].id, invoice.id);
+  assert.equal(customerBills.invoices[0].hostedUrl, invoice.hostedUrl);
+  const isolatedBills = await (await expectStatus(customerInvoicesPath, 200, secondPortal)).json();
+  const hostedInvoicePath = customerInvoicesPath + '/' + invoice.id + '/open';
+  assert.equal((await expectStatus(hostedInvoicePath, 303, firstPortal)).headers.get('location'), invoice.hostedUrl);
+  assert.match((await expectStatus(hostedInvoicePath, 303, secondPortal)).headers.get('location') ?? '', /\/portal\?invoice=unavailable$/);
+  assert.match((await expectStatus(hostedInvoicePath, 303)).headers.get('location') ?? '', /\/portal\/login$/);
+  assert.deepEqual(isolatedBills.invoices, []);
+  await expectStatus(staffInvoicesPath, 401, firstPortal);
+
+  const stripeWebhookURL = base + '/api/stripe/webhook';
+  function postInvoiceEvent(body, signature) {
+    return fetch(stripeWebhookURL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': signature },
+      body,
+      signal: AbortSignal.timeout(30000),
+    });
+  }
+  const earlierInvoice = structuredClone(remoteInvoice);
+  Object.assign(remoteInvoice, { status: 'paid', amount_remaining: 0, amount_paid: draftInvoice.amountCents });
+  remoteInvoice.status_transitions.paid_at = Math.floor(Date.now() / 1000);
+  const invoicePaidEvent = JSON.stringify({
+    id: 'evt_fixturePaid', object: 'event', type: 'invoice.paid', livemode: false,
+    created: Math.floor(Date.now() / 1000), data: { object: remoteInvoice },
+  });
+  assert.equal((await postInvoiceEvent(invoicePaidEvent, signStripeTestEvent(invoicePaidEvent, 'invalid-test-secret'))).status, 400);
+  const beforeWebhook = await (await expectStatus(customerInvoicesPath, 200, firstPortal)).json();
+  assert.equal(beforeWebhook.invoices[0].status, 'open', 'An invalid signature must not update the bill.');
+  assert.ok((await postInvoiceEvent(invoicePaidEvent, signStripeTestEvent(invoicePaidEvent, webhookSecret))).ok);
+  assert.ok((await postInvoiceEvent(invoicePaidEvent, signStripeTestEvent(invoicePaidEvent, webhookSecret))).ok, 'Duplicate signed event delivery is safe.');
+  const lateEvent = JSON.stringify({
+    id: 'evt_fixtureEarlier', object: 'event', type: 'invoice.updated', livemode: false,
+    created: Math.floor(Date.now() / 1000) - 10, data: { object: earlierInvoice },
+  });
+  assert.ok((await postInvoiceEvent(lateEvent, signStripeTestEvent(lateEvent, webhookSecret))).ok);
+  const settledBills = await (await expectStatus(customerInvoicesPath, 200, firstPortal)).json();
+  assert.equal(settledBills.invoices[0].status, 'paid', 'A late open event must not regress the paid invoice.');
+  assert.equal(settledBills.invoices[0].amountRemainingCents, 0);
+  const settledStaff = await (await expectStatus(staffInvoicesPath, 200, managerOptions)).json();
+  assert.equal(settledStaff.invoices[0].status, 'paid');
+  console.log('PASS: owner invoice publishing, manager access, customer invoice isolation, Stripe idempotency and signed payment updates.');
+
   const leadRequest = {
     firstName: 'Retry', lastName: 'Customer', email: 'quote-retry@example.invalid', phone: '810-555-0110', company: 'Example address', message: 'A large branch needs pickup.',
   };

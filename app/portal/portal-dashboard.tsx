@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import PortalInvoices from "./portal-invoices";
 
 type PortalJob = {
   id: string;
@@ -34,7 +35,7 @@ function displayDate(value: string): string {
   return Number.isFinite(date.getTime()) ? date.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", year: "numeric" }) : "Date to be arranged";
 }
 
-export default function PortalDashboard() {
+export default function PortalDashboard({ invoiceUnavailable }: { invoiceUnavailable: boolean }) {
   const [data, setData] = useState<PortalData | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -70,18 +71,19 @@ export default function PortalDashboard() {
       <form action="/api/portal/auth/logout" method="post"><button type="submit" className="portal-button is-quiet">Sign out</button></form>
     </div></header>
     <main className="portal-content">
+      {invoiceUnavailable && <p className="portal-message is-error" role="alert">We couldn’t open that invoice. Refresh your invoice list and try again.</p>}
       {loading && <div className="portal-state" role="status">Opening your portal…</div>}
       {!loading && error && <div className="portal-state" role="alert"><h1>We couldn’t open your portal.</h1><p>{error}</p><button className="portal-button is-primary" type="button" onClick={() => setRetry((count) => count + 1)}>Try again</button></div>}
       {!loading && !error && data && <>
-        <div className="portal-welcome"><div><p className="portal-eyebrow">YOUR CUSTOMER PORTAL</p><h1>Welcome, {data.customer.name.split(/\s+/)[0] || "there"}.</h1><p>Your project details are ready whenever you need them.</p></div><a href="tel:8105425833" className="portal-button is-secondary">Call us <span aria-hidden="true">↗</span></a></div>
-        <div className="portal-grid"><section className="portal-card portal-projects" aria-labelledby="projects-title">
+        <div className="portal-welcome"><div><p className="portal-eyebrow">YOUR CUSTOMER PORTAL</p><h1>Welcome, {data.customer.name.split(/\s+/)[0] || "there"}.</h1><p>View your projects and invoices.</p></div><a href="tel:8105425833" className="portal-button is-secondary">Call us <span aria-hidden="true">↗</span></a></div>
+        <div className="portal-grid"><div className="portal-main-column"><PortalInvoices /><section className="portal-card portal-projects" aria-labelledby="projects-title">
           <div className="portal-card-heading"><div><p className="portal-eyebrow">YOUR WORK</p><h2 id="projects-title">Projects &amp; services</h2><p>Updates shared by the Oliphant Removal team.</p></div><span className="portal-count">{data.jobs.length}</span></div>
           {data.jobs.length ? <div className="portal-job-list">{data.jobs.map((job) => <article className="portal-job" key={job.id}>
             <div className="portal-job-heading"><div><span className="portal-service">{job.service || "Service request"}</span><h3>{job.title}</h3></div><span className="portal-status">{job.status || "In review"}</span></div>
             <div className="portal-job-date"><span aria-hidden="true">◷</span><span>{displayDate(job.scheduledDate)}{job.scheduledTime ? ` · ${job.scheduledTime}` : ""}</span></div>
             {job.description && <p className="portal-description">{job.description}</p>}
           </article>)}</div> : <div className="portal-empty"><span aria-hidden="true">✦</span><h3>No project updates yet</h3><p>When the team shares a project with you, it will appear here.</p></div>}
-        </section>
+        </section></div>
         <aside className="portal-side"><section className="portal-card"><div className="portal-card-heading"><div><p className="portal-eyebrow">YOUR DETAILS</p><h2>Account information</h2></div></div><dl className="portal-account">
           <div><dt>Name</dt><dd>{data.customer.name}</dd></div>
           <div><dt>Email</dt><dd>{data.customer.email}</dd></div>
@@ -94,4 +96,3 @@ export default function PortalDashboard() {
     </main>
   </div>;
 }
-

@@ -128,8 +128,8 @@ export default function SettingsPanel({ data, role, shared, onClear, onExport, o
     update({ ...settings, notifications: { ...settings.notifications, [key]: checked } }, `${label} ${checked ? "enabled" : "disabled"}.`);
   };
 
-  const setBilling = (key: "lateFeeEnabled" | "acceptCard" | "acceptBankAccount", checked: boolean, label: string) => {
-    update({ ...settings, billing: { ...settings.billing, [key]: checked } }, `${label} ${checked ? "enabled" : "disabled"}.`);
+  const setLateFeePreference = (checked: boolean) => {
+    update({ ...settings, billing: { ...settings.billing, lateFeeEnabled: checked } }, "Late-fee preference saved.");
   };
 
   return <div className="crm-settings-layout">
@@ -216,17 +216,16 @@ export default function SettingsPanel({ data, role, shared, onClear, onExport, o
       </div>}
 
       {tab === "Billing" && <form className="crm-settings-form" onSubmit={saveBilling}>
-        <div className="crm-panel-heading"><div><h2>Billing preferences</h2><p>Set your defaults now; card and bank-account collection remains off until Stripe is activated.</p></div></div>
+        <div className="crm-panel-heading"><div><h2>Billing preferences</h2><p>Set the default due date for invoices you publish from Customer portals.</p></div></div>
         <div className="crm-form-grid">
           <label className="crm-field"><span>Currency</span><input value="USD" disabled aria-label="Currency" /></label>
           <label className="crm-field"><span>Invoice due in (days)</span><input name="invoiceDueDays" type="number" required min="0" max="365" defaultValue={settings.billing.invoiceDueDays} /></label>
           <label className="crm-field"><span>Late fee (%)</span><input name="lateFeePercent" type="number" required min="0" max="100" step="0.01" defaultValue={settings.billing.lateFeePercent} /></label>
         </div>
         <div className="crm-toggle-list">
-          <Toggle label="Apply late-fee policy" description="Save this policy for future invoices." checked={settings.billing.lateFeeEnabled} onChange={(checked) => setBilling("lateFeeEnabled", checked, "Late-fee policy")} />
-          <Toggle label="Offer card payments" description="Saved as your preferred method; requires Stripe activation before customers can pay." checked={settings.billing.acceptCard} onChange={(checked) => setBilling("acceptCard", checked, "Card payment preference")} />
-          <Toggle label="Offer bank-account payments" description="Saved as your preferred method; requires Stripe activation before customers can pay." checked={settings.billing.acceptBankAccount} onChange={(checked) => setBilling("acceptBankAccount", checked, "Bank-account payment preference")} />
+          <Toggle label="Record a late-fee policy" description="Keep this preference for your team. Enter any applicable charge in the invoice amount." checked={settings.billing.lateFeeEnabled} onChange={setLateFeePreference} />
         </div>
+        <p className="crm-settings-note">Card and bank-account options are managed in <a href="https://dashboard.stripe.com/settings/billing/invoice" target="_blank" rel="noreferrer">Stripe invoice settings</a>.</p>
         <div className="crm-settings-actions"><button className="crm-button is-primary" type="submit">Save billing preferences</button></div>
       </form>}
 

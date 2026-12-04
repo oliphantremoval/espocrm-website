@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { neon } from '@neondatabase/serverless';
 
-const schemas = ['crm-team.sql', 'crm-workspace.sql', 'website-leads.sql'];
-const tables = ['crm_team_members', 'crm_team_login_links', 'crm_team_sessions', 'crm_team_rate_limits', 'crm_workspace', 'crm_website_leads'];
+const schemas = ['crm-team.sql', 'crm-workspace.sql', 'website-leads.sql', 'portal-invoices.sql'];
+const tables = ['crm_team_members', 'crm_team_login_links', 'crm_team_sessions', 'crm_team_rate_limits', 'crm_workspace', 'crm_website_leads', 'portal_billing_customers', 'portal_invoices'];
 const args = process.argv.slice(2);
 const install = args.length === 1 && args[0] === '--install';
 if (args.length && !install) throw new Error('Usage: node scripts/crm-db-check.mjs [--install]');
@@ -58,7 +58,7 @@ try {
     console.error(`CRM tables missing: ${missing.join(', ')}`);
     process.exitCode = 1;
   } else {
-    console.log('CRM team, shared workspace, and website lead tables are ready.');
+    console.log('CRM team, shared workspace, website lead, and invoice tables are ready.');
   }
 } catch (error) {
   const code = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? ` (${error.code})` : '';
