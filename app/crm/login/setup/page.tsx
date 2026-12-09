@@ -7,7 +7,8 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Owner credentials | Oliphant Removal",
   robots: { index: false, follow: false },
-  referrer: "no-referrer",
+  // Native form POSTs need the site's Origin for CSRF checks. Never send the link path or query.
+  referrer: "strict-origin",
 };
 
 export default async function OwnerSetupPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {

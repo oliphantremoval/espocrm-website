@@ -592,7 +592,8 @@ try {
     assert.match(opened.headers.get('location') ?? '', /\/crm\/login\/setup$/);
     const { cookie } = readCookie(opened, 'oliphant-crm-setup');
     await expectStatus(workspacePath, 401, { cookie });
-    await expectStatus('/crm/login/setup', 200, { cookie });
+    const setupPage = await expectStatus('/crm/login/setup', 200, { cookie });
+    assert.match(await setupPage.text(), /<meta name="referrer" content="strict-origin"/);
     return cookie;
   }
   async function expectAuthError(path, form, error, cookie) {
@@ -619,9 +620,43 @@ try {
   const setupCookie = await requestSetup(0);
   const setupRequest = { method: 'POST', form: setupForm, cookie: setupCookie };
   await expectStatus(passwordPath, 403, { ...setupRequest, origin: publicHost });
+  await expectStatus(passwordPath, 403, { ...setupRequest, origin: 'null' });
   await expectAuthError(passwordPath, { ...setupForm, confirmPassword: 'different' }, 'mismatch', setupCookie);
   await expectAuthError(passwordPath, { ...setupForm, username: 'x' }, 'details', setupCookie);
-  const saved = ownerSession(await expectStatus(passwordPath, 303, setupRequest), true);
+  async function saveInBrowser() {
+    const { chromium } = await import(pathToFileURL(playwrightEntry).href);
+    const browser = await chromium.launch({ executablePath: chrome, headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(15000);
+      const [, token] = await waitForMail(ownerEmail, /\/crm\/auth\/password\?token=([A-Za-z0-9_-]{43})/);
+      await page.goto(base + passwordPath + '?token=' + token);
+      await page.waitForURL(base + '/crm/login/setup');
+      await page.getByLabel('Username', { exact: true }).fill(credentials.username);
+      await page.getByLabel('New password', { exact: true }).fill(credentials.password);
+      await page.getByLabel('Confirm password', { exact: true }).fill(credentials.password);
+      await page.getByRole('checkbox', { name: 'Keep me signed in for 30 days' }).check();
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url() === base + passwordPath && r.request().method() === 'POST'),
+        page.getByRole('button', { name: 'Save and sign in' }).click(),
+      ]);
+      const headers = await response.request().allHeaders();
+      assert.equal(response.status(), 303, 'Native owner setup should redirect to the CRM. Origin: ' + headers.origin);
+      assert.equal(headers.origin, base);
+      assert.ok(!headers.referer?.includes(token), 'Do not expose setup tokens through the referrer.');
+      await page.waitForURL(base + '/crm');
+      await page.getByRole('navigation', { name: 'CRM navigation' }).waitFor();
+      const session = (await page.context().cookies()).find(c => c.name === 'oliphant-crm-session');
+      assert.ok(session?.httpOnly && session.expires > Date.now() / 1000 + 29 * 86400);
+      console.log('PASS: submitting the owner setup form in Chrome opens the CRM with a remembered session.');
+      return session.name + '=' + session.value;
+    } finally {
+      await browser.close();
+    }
+  }
+  const saved = playwrightEntry && chrome
+    ? await saveInBrowser()
+    : ownerSession(await expectStatus(passwordPath, 303, setupRequest), true);
   await getWorkspace(saved);
   await expectStatus(workspacePath, 401, { cookie: ownerCookie });
   await getWorkspace(coOwnerSession.cookie);
