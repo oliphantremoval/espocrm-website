@@ -349,6 +349,40 @@ try {
   assert.equal(settledStaff.invoices[0].status, 'paid');
   console.log('PASS: owner invoice publishing, manager access, customer invoice isolation, Stripe idempotency and signed payment updates.');
 
+  const portalCustomerPath = billingCustomersPath + '/' + billingCustomer.id;
+  const ownerOptions = { cookie: ownerCookie };
+  const remove = { ...ownerOptions, method: 'DELETE' };
+  const allow = { ...ownerOptions, method: 'PATCH', json: { enabled: true } };
+  await expectStatus('/api/portal/auth/request-link', 303, { method: 'POST', form: { email: billingCustomer.email } });
+  const [, unusedLink] = await waitForMail(billingCustomer.email, /\/api\/portal\/auth\/verify\?token=([A-Za-z0-9_-]{43})/, 1);
+  await expectStatus(portalCustomerPath, 401, { method: 'DELETE', ...firstPortal });
+  await expectStatus(portalCustomerPath, 403, { ...remove, origin: publicHost });
+  await expectStatus(portalCustomerPath, 200, remove);
+  await expectStatus(portalCustomerPath, 200, remove);
+  await expectStatus('/api/portal/me', 401, firstPortal);
+  await expectStatus(customerInvoicesPath, 401, firstPortal);
+  await expectStatus(customerInvoicesPath, 200, secondPortal);
+  await expectStatus(portalCustomerPath, 404, allow);
+  const activePortals = await (await expectStatus(billingCustomersPath, 200, ownerOptions)).json();
+  assert.ok(!activePortals.customers.some(({ id }) => id === billingCustomer.id));
+  const removedPortals = await (await expectStatus(billingCustomersPath + '?removed=1', 200, ownerOptions)).json();
+  assert.equal(removedPortals.customers.find(({ id }) => id === billingCustomer.id)?.enabled, false);
+  const duplicate = await (await expectStatus(billingCustomersPath, 409, {
+    ...ownerOptions, method: 'POST', json: { name: billingCustomer.name, email: billingCustomer.email, phone: '', address: '' },
+  })).json();
+  assert.match(duplicate.error, /Removed portals/);
+  const retainedInvoices = await (await expectStatus(staffInvoicesPath, 200, ownerOptions)).json();
+  assert.equal(retainedInvoices.invoices[0]?.id, invoice.id);
+  const restored = await (await expectStatus(portalCustomerPath, 200, {
+    ...ownerOptions, method: 'PATCH', json: { restore: true },
+  })).json();
+  assert.equal(restored.customer.enabled, false);
+  await expectStatus(portalCustomerPath, 200, allow);
+  const invalidated = await expectStatus('/api/portal/auth/verify', 303, { method: 'POST', form: { token: unusedLink } });
+  assert.match(invalidated.headers.get('location') ?? '', /\/portal\/login\?error=link$/);
+  await expectStatus(customerInvoicesPath, 401, firstPortal);
+  console.log('PASS: removing a portal revokes sessions and links, preserves invoices, and allows a restore with access off.');
+
   const leadRequest = {
     firstName: 'Retry', lastName: 'Customer', email: 'quote-retry@example.invalid', phone: '810-555-0110', company: 'Example address', message: 'A large branch needs pickup.',
   };

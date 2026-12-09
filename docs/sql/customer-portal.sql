@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS portal_customers (
   access_version integer NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE portal_customers ADD COLUMN IF NOT EXISTS archived_at timestamptz
+  CHECK (archived_at IS NULL OR NOT enabled);
 CREATE TABLE IF NOT EXISTS portal_jobs (
   id uuid PRIMARY KEY,
   customer_id uuid NOT NULL REFERENCES portal_customers(id),
@@ -50,4 +52,3 @@ CREATE INDEX IF NOT EXISTS portal_rate_limits_window_idx ON portal_rate_limits (
 -- DELETE FROM portal_login_links WHERE expires_at < now() - interval '1 day';
 -- DELETE FROM portal_sessions WHERE expires_at < now() - interval '1 day';
 -- DELETE FROM portal_rate_limits WHERE window_start < now() - interval '2 days';
-

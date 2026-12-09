@@ -25,7 +25,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const raw = await readSmallBody(request, 10_000);
     const { title, service, status, date, time, description } = validatePublishedJob(JSON.parse(raw));
     const sql = portalDb();
-    const rows = await sql`INSERT INTO portal_jobs (id,customer_id,title,service,status,scheduled_date,scheduled_time,description) SELECT ${randomUUID()},id,${title},${service},${status},${date},${time},${description} FROM portal_customers WHERE id = ${id} RETURNING id,title,service,status,scheduled_date,scheduled_time,description`;
+    const rows = await sql`
+      WITH active_customer AS (SELECT id FROM portal_customers WHERE id = ${id} AND archived_at IS NULL FOR UPDATE)
+      INSERT INTO portal_jobs (id,customer_id,title,service,status,scheduled_date,scheduled_time,description)
+      SELECT ${randomUUID()}, id, ${title}, ${service}, ${status}, ${date}, ${time}, ${description} FROM active_customer
+      RETURNING id,title,service,status,scheduled_date,scheduled_time,description
+    `;
     return rows.length ? json({ job: portalJob(rows[0]) }, 201) : json({ error: "Customer not found." }, 404);
   } catch { return json({ error: "Job could not be published. Check the fields and storage connection." }, 400); }
 }
