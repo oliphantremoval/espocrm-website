@@ -2,48 +2,139 @@ import Image from "next/image";
 import Link from "next/link";
 import "./login.css";
 
-type CrmLoginFormProps = {
-  authMode?: "email" | "password";
-  configured?: boolean;
-  emailEnabled?: boolean;
-  emailFailed?: boolean;
-  emailSent?: boolean;
-  invalid?: boolean;
-  linkInvalid?: boolean;
-  limited?: boolean;
+const headings = {
+  owner: "Owner sign-in",
+  legacy: "Owner sign-in",
+  email: "Team sign-in",
+  setup: "Set up or reset owner password",
+  credentials: "Choose your sign-in details",
+  locked: "Owner access is locked",
 };
 
-export default function CrmLoginForm({
-  authMode = "password",
-  configured = true,
-  emailEnabled = false,
-  emailFailed = false,
-  emailSent = false,
-  invalid = false,
-  linkInvalid = false,
-  limited = false,
-}: CrmLoginFormProps) {
-  const error = limited
-    ? "Too many sign-in attempts. Please wait, then try again."
-    : invalid
-      ? "That password was not recognized. Please try again."
-      : linkInvalid
-        ? "That sign-in link is invalid or has expired. Please request a new one."
-        : emailFailed
-          ? "We could not send a sign-in link. Please try again in a moment."
-          : null;
+type LoginMode = keyof typeof headings;
+type CrmLoginFormProps = {
+  mode: LoginMode;
+  emailEnabled?: boolean;
+  emailSent?: boolean;
+  errorCode?: string;
+};
+
+function errorMessage(code?: string) {
+  switch (code) {
+    case "limited": return "Too many sign-in attempts. Please wait, then try again.";
+    case "invalid": return "Your sign-in details were not recognized. Please try again.";
+    case "link": return "That link is invalid or has expired. Please request a new one.";
+    case "email": return "We could not send an email. Please try again in a moment.";
+    case "unavailable": return "Owner sign-in is temporarily unavailable. Please try again in a moment.";
+    case "details": return "Check the username and password requirements below and try again.";
+    case "mismatch": return "The passwords did not match. Please enter them again.";
+  }
+}
+
+function EmailForm({ setup, sent }: { setup: boolean; sent: boolean }) {
+  return (
+    <form action="/crm/auth/request-link" method="post" className="owner-login-form">
+      {setup && <input type="hidden" name="purpose" value="setup" />}
+      {sent && (
+        <p className="owner-login-success" role="status">
+          {setup
+            ? "If this is the primary owner email, check your inbox for a link to choose your username and password."
+            : "If this address has CRM access, check your inbox for a secure sign-in link."}
+        </p>
+      )}
+      <label htmlFor="crm-email">{setup ? "Owner email address" : "Email address"}</label>
+      <input
+        id="crm-email"
+        name="email"
+        type="email"
+        required
+        maxLength={254}
+        autoComplete="email"
+        inputMode="email"
+      />
+      <button type="submit">{setup ? "Email me a setup link" : "Email me a sign-in link"}</button>
+    </form>
+  );
+}
+
+function PasswordForm({ mode, error }: { mode: "owner" | "credentials" | "legacy"; error?: string }) {
+  const setup = mode === "credentials";
+  const legacy = mode === "legacy";
+  return (
+    <form action={setup ? "/crm/auth/password" : "/crm/auth/login"} method="post" className="owner-login-form">
+      {!legacy && (
+        <>
+          <label htmlFor="crm-username">Username</label>
+          <input
+            id="crm-username"
+            name="username"
+            type="text"
+            required
+            minLength={3}
+            maxLength={40}
+            pattern={setup ? "[A-Za-z0-9._\\-]{3,40}" : undefined}
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-describedby={setup ? "username-hint" : undefined}
+            aria-invalid={error === "invalid" || undefined}
+          />
+          {setup && <p id="username-hint">Use 3–40 letters, numbers, periods, underscores or hyphens.</p>}
+        </>
+      )}
+      <label htmlFor="crm-password">{setup ? "New password" : "Password"}</label>
+      <input
+        id="crm-password"
+        name="password"
+        type="password"
+        required
+        minLength={legacy ? 20 : 15}
+        maxLength={legacy ? 1024 : 256}
+        autoComplete={setup ? "new-password" : "current-password"}
+        aria-describedby={setup ? "password-hint" : undefined}
+        aria-invalid={error === "invalid" || error === "mismatch" || undefined}
+      />
+      {setup && (
+        <>
+          <p id="password-hint">Use 15–256 characters. A few unrelated words work well.</p>
+          <label htmlFor="crm-confirm">Confirm password</label>
+          <input
+            id="crm-confirm"
+            name="confirmPassword"
+            type="password"
+            required
+            minLength={15}
+            maxLength={256}
+            autoComplete="new-password"
+            aria-invalid={error === "mismatch" || undefined}
+          />
+        </>
+      )}
+      {!legacy && (
+        <label className="owner-login-remember">
+          <input type="checkbox" name="remember" value="1" />
+          Keep me signed in for 30 days
+        </label>
+      )}
+      <button type="submit">
+        {setup ? "Save and sign in" : "Sign in"}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+          <path d="M5 12h14m-5-5 5 5-5 5" />
+        </svg>
+      </button>
+    </form>
+  );
+}
+
+export default function CrmLoginForm({ mode, emailEnabled, errorCode, emailSent }: CrmLoginFormProps) {
+  const error = errorMessage(errorCode);
+  const signIn = mode === "legacy" || mode === "owner";
 
   return (
     <main className="owner-login">
       <section className="owner-login-card" aria-labelledby="owner-login-title">
         <div className="owner-login-brand">
-          <Image
-            src="/logo.png"
-            alt="Oliphant Removal"
-            width={76}
-            height={76}
-            priority
-          />
+          <Image src="/logo.png" alt="Oliphant Removal" width={76} height={76} priority />
           <div>
             <strong>OLIPHANT</strong>
             <span>REMOVAL</span>
@@ -51,72 +142,23 @@ export default function CrmLoginForm({
         </div>
 
         <div className="owner-login-content">
-          <span className="owner-login-lock" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+          <p className="owner-login-eyebrow">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <rect x="5" y="10" width="14" height="11" rx="2" />
               <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
             </svg>
-          </span>
-          <p className="owner-login-eyebrow">PRIVATE WORKSPACE</p>
-          <h1 id="owner-login-title">{configured ? "CRM sign-in" : "CRM access is locked"}</h1>
-          <p className="owner-login-intro">
-            {configured
-              ? emailEnabled
-                ? "Enter the email address on your CRM account to receive a secure sign-in link."
-                : "Enter your owner password to access the CRM."
-              : "This deployment needs its CRM login settings before sign-in is available."}
+            PRIVATE WORKSPACE
           </p>
-
-          {error && (
-            <p id="owner-login-error" className="owner-login-error" role="alert" aria-live="polite">
-              {error}
-            </p>
+          <h1 id="owner-login-title">{headings[mode]}</h1>
+          {mode === "setup" && <p className="owner-login-intro">Enter the primary owner email to get a secure link to choose your username and password.</p>}
+          {mode === "email" && <p className="owner-login-intro">Enter the email address on your team invitation to receive a secure sign-in link.</p>}
+          {mode === "locked" && <p className="owner-login-intro">This deployment needs its CRM login settings before sign-in is available.</p>}
+          {error && <p id="owner-login-error" className="owner-login-error" role="alert">{error}</p>}
+          {(mode === "email" || mode === "setup") && (
+            <EmailForm setup={mode === "setup"} sent={Boolean(emailSent && !error)} />
           )}
-          {emailSent && !error && (
-            <p className="owner-login-success" role="status" aria-live="polite">
-              If this address has CRM access, check its inbox for a secure sign-in link.
-            </p>
-          )}
-          {configured && emailEnabled && <form action="/crm/auth/request-link" method="post" className="owner-login-form">
-            <label htmlFor="crm-email">Email address</label>
-            <input
-              id="crm-email"
-              name="email"
-              type="email"
-              required
-              maxLength={254}
-              autoComplete="email"
-              inputMode="email"
-              aria-describedby={error ? "owner-login-error" : undefined}
-            />
-            <button type="submit">
-              Email me a sign-in link
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                <path d="M5 12h14m-5-5 5 5-5 5" />
-              </svg>
-            </button>
-          </form>}
-          {configured && authMode === "password" && <form action="/crm/auth/login" method="post" className="owner-login-form">
-            <label htmlFor="crm-password">Owner password</label>
-            <input
-              id="crm-password"
-              name="password"
-              type="password"
-              required
-              minLength={20}
-              maxLength={1024}
-              autoComplete="current-password"
-              aria-invalid={invalid || undefined}
-              aria-describedby={error ? "owner-login-error" : undefined}
-            />
-            <button type="submit">
-              Sign in with password
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                <path d="M5 12h14m-5-5 5 5-5 5" />
-              </svg>
-            </button>
-          </form>}
-          {!configured && <div className="owner-login-setup">
+          {(signIn || mode === "credentials") && <PasswordForm mode={mode} error={errorCode} />}
+          {mode === "locked" && <div className="owner-login-setup">
             <p>In your Vercel project, add these environment variables for <strong>Production</strong>:</p>
             <dl>
               <dt><code>CRM_OWNER_EMAIL</code></dt>
@@ -136,7 +178,13 @@ export default function CrmLoginForm({
             <p className="owner-login-setup-note">Keep these values private. There is no default password.</p>
           </div>}
 
-          {configured && emailEnabled && <p className="owner-login-access">For owners and invited team members.</p>}
+          {mode !== "locked" && (
+            <nav className="owner-login-access" aria-label="Other sign-in options">
+              {mode === "owner" && <Link href="/crm/login?setup=1">Set up or reset owner password</Link>}
+              {signIn && emailEnabled && <Link href="/crm/login?email=1">Team sign-in</Link>}
+              {!signIn && <Link href="/crm/login">Back to owner sign-in</Link>}
+            </nav>
+          )}
         </div>
 
         <div className="owner-login-footer">

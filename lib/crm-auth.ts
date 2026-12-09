@@ -2,6 +2,7 @@ import "server-only";
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { ownerHasPassword, validOwnerToken } from "./crm-owner-store";
 import {
   getAuthConfig,
   getEmailAuthConfig,
@@ -41,18 +42,24 @@ export function sessionCookieOptions() {
   };
 }
 
-export async function ownerIsSignedIn(config: OwnerAuthConfig): Promise<boolean> {
+export async function singleCookie(name: string): Promise<string> {
   // Next's cookie collection deduplicates names, so inspect the raw header first.
-  const name = sessionCookieName();
   const rawCookies = (await headers()).get("cookie") ?? "";
   const matches = rawCookies.split(";").filter((part) => part.trim().split("=", 1)[0] === name);
-  if (matches.length !== 1) return false;
+  if (matches.length !== 1) return "";
   const store = await cookies();
   const tokens = store.getAll(name);
-  if (tokens.length !== 1) return false;
-  return config.mode === "email"
-    ? verifyEmailSession(tokens[0].value, config.credentials)
-    : verifySession(tokens[0].value, config.credentials);
+  return tokens.length === 1 ? tokens[0].value : "";
+}
+
+export async function ownerIsSignedIn(config: OwnerAuthConfig): Promise<boolean> {
+  const token = await singleCookie(sessionCookieName());
+  if (!token) return false;
+  if (config.mode === "password") return verifySession(token, config.credentials);
+  if (verifyEmailSession(token, config.credentials)) {
+    return !(await ownerHasPassword(config.credentials));
+  }
+  return validOwnerToken(config.credentials, token, "session");
 }
 
 export async function requireOwner(): Promise<void> {
@@ -69,4 +76,3 @@ export const privateHeaders = {
   "Cache-Control": "private, no-store, max-age=0",
   Pragma: "no-cache",
 };
-

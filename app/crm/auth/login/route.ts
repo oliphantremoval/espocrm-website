@@ -2,12 +2,13 @@ import { NextResponse } from "next/server";
 import { createSession, SESSION_MAX_AGE_SECONDS, verifyOwnerPassword } from "@/lib/crm-auth-core";
 import { isSameOrigin, ownerAuthConfig, privateHeaders, sessionCookieName, sessionCookieOptions } from "@/lib/crm-auth";
 import { clearTeamSession } from "@/lib/crm-team-auth";
+import { allowOwnerAttempt, ownerRedirect, ownerSignedIn, readOwnerForm } from "@/lib/crm-owner-login";
+import { signInOwner } from "@/lib/crm-owner-store";
 
 export const runtime = "nodejs";
 
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
-const MAX_BODY_BYTES = 16_384;
 // An extra local safeguard, not a durable or distributed Vercel rate limit.
 const attempts = new Map<string, { count: number; until: number }>();
 
@@ -23,36 +24,24 @@ function allowAttempt(request: Request): boolean {
   return true;
 }
 
-async function readPassword(request: Request): Promise<string | null> {
-  if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/x-www-form-urlencoded") return null;
-  const reader = request.body?.getReader();
-  if (!reader) return null;
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
-      if (length > MAX_BODY_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-    const body = Buffer.concat(chunks);
-    const form = new URLSearchParams(new TextDecoder("utf-8", { fatal: true }).decode(body));
-    const values = form.getAll("password");
-    return values.length === 1 && values[0].length <= 1024 ? values[0] : null;
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 export async function POST(request: Request) {
   const config = ownerAuthConfig();
-  if (!config || config.mode !== "password") return new NextResponse("Not found", { status: 404, headers: privateHeaders });
+  if (!config) return new NextResponse("Not found", { status: 404, headers: privateHeaders });
   if (!isSameOrigin(request)) return new NextResponse("Forbidden", { status: 403, headers: privateHeaders });
+  if (config.mode === "email") {
+    try {
+      const form = await readOwnerForm(request);
+      if (!form || !/^[a-z0-9._-]{3,40}$/.test(form.username) || form.password.length > 256) {
+        return ownerRedirect(request, "/crm/login?error=invalid");
+      }
+      if (!(await allowOwnerAttempt(request))) return ownerRedirect(request, "/crm/login?error=limited");
+      const session = await signInOwner(config.credentials, form.username, form.password, form.remember);
+      if (!session) return ownerRedirect(request, "/crm/login?error=invalid");
+      return await ownerSignedIn(request, session, form.remember);
+    } catch {
+      return ownerRedirect(request, "/crm/login?error=unavailable");
+    }
+  }
   if (!allowAttempt(request)) {
     return new NextResponse("Too many sign-in attempts. Wait 15 minutes before trying again.", {
       status: 429,
@@ -61,8 +50,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const password = await readPassword(request);
-    if (password === null || !(await verifyOwnerPassword(password, config.credentials))) {
+    const form = await readOwnerForm(request);
+    if (!form || !(await verifyOwnerPassword(form.password, config.credentials))) {
       return NextResponse.redirect(new URL("/crm/login?error=invalid", request.url), { status: 303, headers: privateHeaders });
     }
     const response = NextResponse.redirect(new URL("/crm", request.url), { status: 303, headers: privateHeaders });

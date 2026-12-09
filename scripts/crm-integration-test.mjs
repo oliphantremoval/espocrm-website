@@ -103,7 +103,7 @@ async function waitForMail(email, pattern, index = 0) {
 }
 
 try {
-  for (const file of ['crm-team.sql', 'crm-workspace.sql', 'customer-portal.sql', 'website-leads.sql', 'portal-invoices.sql']) {
+  for (const file of ['crm-team.sql', 'crm-owner-login.sql', 'crm-workspace.sql', 'customer-portal.sql', 'website-leads.sql', 'portal-invoices.sql']) {
     await database.exec(await readFile(new URL('../docs/sql/' + file, import.meta.url), 'utf8'));
   }
   const sqlPort = await listen(createSqlBridge());
@@ -562,6 +562,104 @@ try {
   assert.equal(older.nextCursor, null);
   assert.equal(new Set([...newer.list, ...older.list].map((lead) => lead.id)).size, newer.list.length + older.list.length);
   console.log('PASS: staff-only inbox access, retry deduplication, email delivery, and access to older requests.');
+
+  const passwordPath = '/crm/auth/password';
+  const loginPath = '/crm/auth/login';
+  const credentials = { username: 'Test.Owner', password: randomBytes(24).toString('base64url') };
+  const setupForm = { ...credentials, confirmPassword: credentials.password, remember: '1' };
+  function readCookie(response, name) {
+    const header = response.headers.getSetCookie().find(value => value.startsWith(name + '='));
+    assert.ok(header, 'Expected a ' + name + ' cookie.');
+    assert.match(header, /;\s*HttpOnly/i);
+    return { header, cookie: header.split(';')[0] };
+  }
+  function ownerSession(response, remember) {
+    assert.match(response.headers.get('location') ?? '', /\/crm$/);
+    const { header, cookie } = readCookie(response, 'oliphant-crm-session');
+    if (remember) assert.match(header, /;\s*Max-Age=2592000(?:;|$)/i);
+    else assert.doesNotMatch(header, /;\s*(?:Max-Age|Expires)=/i);
+    return cookie;
+  }
+  async function requestSetup(index) {
+    const sent = await expectStatus('/crm/auth/request-link', 303, {
+      method: 'POST', form: { email: ownerEmail, purpose: 'setup' },
+    });
+    assert.match(sent.headers.get('location') ?? '', /\/crm\/login\?setup=1&sent=1$/);
+    const [, token] = await waitForMail(ownerEmail, /\/crm\/auth\/password\?token=([A-Za-z0-9_-]{43})/, index);
+    const link = passwordPath + '?token=' + token;
+    await expectStatus(link, 303); // A link scanner must not consume the owner's proof.
+    const opened = await expectStatus(link, 303);
+    assert.match(opened.headers.get('location') ?? '', /\/crm\/login\/setup$/);
+    const { cookie } = readCookie(opened, 'oliphant-crm-setup');
+    await expectStatus(workspacePath, 401, { cookie });
+    await expectStatus('/crm/login/setup', 200, { cookie });
+    return cookie;
+  }
+  async function expectAuthError(path, form, error, cookie) {
+    const rejected = await expectStatus(path, 303, { method: 'POST', cookie, form });
+    assert.equal(new URL(rejected.headers.get('location'), base).searchParams.get('error'), error);
+    assert.ok(!rejected.headers.getSetCookie().some(value => /^oliphant-crm-session=[^;]/.test(value)));
+  }
+
+  const loginHtml = await (await expectStatus('/crm/login', 200)).text();
+  assert.match(loginHtml, /name="username"/);
+  assert.match(loginHtml, /name="password"/);
+  assert.match(loginHtml, /name="remember"/);
+  assert.doesNotMatch(loginHtml, /<input[^>]*name="remember"[^>]*checked/i);
+  const setupHtml = await (await expectStatus('/crm/login?setup=1', 200)).text();
+  assert.match(setupHtml, /name="purpose" value="setup"/);
+  const stranger = 'not-the-owner@example.invalid';
+  const unknownSetup = await expectStatus('/crm/auth/request-link', 303, {
+    method: 'POST', form: { email: stranger, purpose: 'setup' },
+  });
+  assert.match(unknownSetup.headers.get('location') ?? '', /setup=1&sent=1$/);
+  assert.ok(!inbox.some(mail => mail.recipient.includes(stranger)));
+  await expectAuthError(passwordPath, setupForm, 'link');
+  await expectAuthError(passwordPath, setupForm, 'link', coOwnerSession.cookie);
+  const setupCookie = await requestSetup(0);
+  const setupRequest = { method: 'POST', form: setupForm, cookie: setupCookie };
+  await expectStatus(passwordPath, 403, { ...setupRequest, origin: publicHost });
+  await expectAuthError(passwordPath, { ...setupForm, confirmPassword: 'different' }, 'mismatch', setupCookie);
+  await expectAuthError(passwordPath, { ...setupForm, username: 'x' }, 'details', setupCookie);
+  const saved = ownerSession(await expectStatus(passwordPath, 303, setupRequest), true);
+  await getWorkspace(saved);
+  await expectStatus(workspacePath, 401, { cookie: ownerCookie });
+  await getWorkspace(coOwnerSession.cookie);
+  await expectAuthError(passwordPath, setupForm, 'link', setupCookie);
+  await expectStatus(loginPath, 403, { method: 'POST', form: credentials, origin: publicHost });
+  await expectAuthError(loginPath, { ...credentials, password: credentials.password + 'x' }, 'invalid');
+  await expectAuthError(loginPath, { ...credentials, username: 'Another.Owner' }, 'invalid');
+  const temporary = ownerSession(await expectStatus(loginPath, 303, {
+    method: 'POST', form: { ...credentials, username: credentials.username.toLowerCase() },
+  }), false);
+  await getWorkspace(temporary);
+  const remembered = ownerSession(await expectStatus(loginPath, 303, {
+    method: 'POST', form: { ...credentials, remember: '1' },
+  }), true);
+  await getWorkspace(remembered);
+  await expectStatus('/crm/auth/logout', 303, { method: 'POST', cookie: remembered });
+  await expectStatus(workspacePath, 401, { cookie: remembered });
+  await getWorkspace(temporary);
+  const newPassword = randomBytes(24).toString('base64url');
+  const changed = ownerSession(await expectStatus(passwordPath, 303, {
+    method: 'POST', cookie: await requestSetup(1),
+    form: { username: credentials.username, password: newPassword, confirmPassword: newPassword },
+  }), false);
+  await getWorkspace(changed);
+  await expectStatus(workspacePath, 401, { cookie: saved });
+  await expectStatus(workspacePath, 401, { cookie: temporary });
+  await expectAuthError(loginPath, credentials, 'invalid');
+  const freshSession = ownerSession(await expectStatus(loginPath, 303, {
+    method: 'POST', form: { ...credentials, password: newPassword },
+  }), false);
+  await getWorkspace(freshSession);
+  const expiredSetup = await requestSetup(2);
+  await database.exec("UPDATE crm_owner_tokens SET expires_at = now() - interval '1 second'");
+  await expectAuthError(passwordPath, setupForm, 'link', expiredSetup);
+  await expectStatus(workspacePath, 401, { cookie: freshSession });
+  for (let attempt = 0; attempt < 4; attempt++) await expectAuthError(loginPath, credentials, 'invalid');
+  await expectAuthError(loginPath, credentials, 'limited');
+  console.log('PASS: owner setup, password login, optional 30-day sessions, logout, reset, expiration and rate limits.');
 } catch (error) {
   console.error(error.message);
   console.error(serverOutput.replace(/token=[A-Za-z0-9_-]{43}/g, 'token=[redacted]'));

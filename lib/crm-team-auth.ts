@@ -131,7 +131,7 @@ export async function sendCrmMail(config: CrmMailConfig, recipient: string, subj
   await transporter.sendMail({ from: config.from, to: { address: recipient, name: "" }, subject, text, html });
 }
 
-async function allowTeamEmail(firstKey: string, secondKey: string, firstLimit: number, secondLimit: number) {
+export async function allowCrmAttempts(firstKey: string, secondKey: string, firstLimit: number, secondLimit: number) {
   const owner = ownerAuthConfig();
   if (!owner) return false;
   const hash = (key: string) => createHmac("sha256", owner.credentials.sessionSecret).update(`crm-team-rate\0${key}`).digest("hex");
@@ -156,7 +156,7 @@ async function allowTeamEmail(firstKey: string, secondKey: string, firstLimit: n
 }
 
 export async function allowTeamInvite(actorEmail: string, memberEmail: string) {
-  return allowTeamEmail(`invite-actor\0${actorEmail}`, `invite-member\0${memberEmail}`, 30, 3);
+  return allowCrmAttempts(`invite-actor\0${actorEmail}`, `invite-member\0${memberEmail}`, 30, 3);
 }
 
 async function pruneExpiredTeamAuth() {
@@ -183,7 +183,7 @@ export async function queueTeamSignInLink(request: Request, email: string): Prom
   if (!mail) return true;
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
   const ip = /^[0-9a-fA-F:.]{1,64}$/.test(forwarded) ? forwarded : "unknown";
-  if (!(await allowTeamEmail(`login-ip\0${ip}`, `login-email\0${email}`, 30, 5))) return false;
+  if (!(await allowCrmAttempts(`login-ip\0${ip}`, `login-email\0${email}`, 30, 5))) return false;
 
   if (Math.random() < 0.02) after(() => pruneExpiredTeamAuth().catch(() => {
     console.error("Expired CRM team sign-in data could not be removed.");

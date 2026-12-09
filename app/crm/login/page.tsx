@@ -10,19 +10,23 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default async function CrmLoginPage({ searchParams }: { searchParams: Promise<{ error?: string; sent?: string }> }) {
+type LoginQuery = { error?: string; sent?: string; setup?: string; email?: string };
+
+export default async function CrmLoginPage({ searchParams }: { searchParams: Promise<LoginQuery> }) {
   const config = ownerAuthConfig();
-  if (!config) return <CrmLoginForm configured={false} />;
-  if (await currentCrmActor().catch(() => null)) redirect("/crm");
+  if (!config) return <CrmLoginForm mode="locked" />;
   const query = await searchParams;
+  const setup = config.mode === "email" && query.setup === "1";
+  if (!setup && await currentCrmActor().catch(() => null)) redirect("/crm");
+
+  const emailEnabled = config.mode === "email" || Boolean(teamMailConfig());
+  const email = emailEnabled && (query.email === "1" || query.sent === "1"
+    || query.error === "link" || query.error === "email");
   return (
     <CrmLoginForm
-      authMode={config.mode}
-      emailEnabled={config.mode === "email" || Boolean(teamMailConfig())}
-      invalid={query.error === "invalid"}
-      limited={query.error === "limited"}
-      linkInvalid={query.error === "link"}
-      emailFailed={query.error === "email"}
+      mode={setup ? "setup" : email ? "email" : config.mode === "email" ? "owner" : "legacy"}
+      emailEnabled={emailEnabled}
+      errorCode={query.error}
       emailSent={query.sent === "1"}
     />
   );

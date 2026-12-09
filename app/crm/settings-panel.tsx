@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState, type FormEvent } from "react";
+import Link from "next/link";
 import { initials, priorities, type CRMSettings, type CRMState } from "./model";
 import TeamSettingsPanel from "./team-settings-panel";
 import WebsiteSettingsPanel from "./website-settings-panel";
@@ -157,7 +158,10 @@ export default function SettingsPanel({ data, role, shared, onClear, onExport, o
           <label className="crm-field"><span>Phone</span><input name="phone" type="tel" maxLength={80} defaultValue={settings.profile.phone} /></label>
         </div>
         <p className="crm-settings-note">Your secure sign-in email is protected separately and is not changed here.</p>
-        <div className="crm-settings-actions"><button className="crm-button is-primary" type="submit">Save profile</button></div>
+        <div className="crm-settings-actions">
+          <button className="crm-button is-primary" type="submit">Save profile</button>
+          <Link href="/crm/login?setup=1" className="crm-button is-secondary">Set or reset owner sign-in</Link>
+        </div>
       </form>}
 
       {tab === "Business" && <form className="crm-settings-form" onSubmit={saveBusiness}>

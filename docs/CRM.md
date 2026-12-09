@@ -2,30 +2,19 @@
 
 The custom CRM is at `/crm`, alongside the public website at `/`. It manages customers, leads, estimates, scheduled jobs, and follow-up tasks for tree, junk, snow, and storm cleanup work.
 
-Access requires an owner sign-in. Without a valid session, `/crm` redirects to `/crm/login`. If the server credentials are missing or invalid, that page displays **Owner access is locked** with setup guidance and no password form; the dashboard remains unavailable. There is no default password, public registration, or employee account creation. The public website has no workspace link.
+Access requires an owner or invited team account. Without a valid session, `/crm` redirects to `/crm/login`. There is no default password or public registration.
 
-## Configure owner access
+## Primary owner sign-in
 
-Sign into [Vercel](https://vercel.com/) with the account that owns the website, select its existing project, and open **Settings → Environment Variables**. Add these values securely:
+Open [Set up or reset owner password](/crm/login?setup=1) and enter the primary owner email. The email contains a single-use link valid for 15 minutes. Choose a username of 3–40 letters, numbers, periods, underscores or hyphens and a password of 15–256 characters. Saving the form signs you in and invalidates older owner sessions and setup links. The same process lets you change either credential from **Settings → Profile**. Changing the profile contact email does not change the recovery address.
 
-| Variable | Requirement |
-| --- | --- |
-| `CRM_OWNER_PASSWORD` | Your owner password: at least 20 characters and at most 1,024 characters. |
-| `CRM_SESSION_SECRET` | A separate secret with at least 32 random characters and at most 1,024 characters. |
+The default session uses a browser-session cookie with an eight-hour server limit. **Keep me signed in for 30 days** sets a persistent cookie on this device. Sign out explicitly on shared devices because some browsers restore open sessions. The CRM stores a salted scrypt password hash and protects its session tokens with a server secret. Signing out revokes that device’s token. Invited team members still use **Team sign-in** and customer accounts use `/portal/login`.
 
-Set them for **Production**. Include **Preview** only if you also want owner access in updated preview deployments. Then redeploy the project so the new deployment receives the values. Missing or invalid settings keep access blocked; simply deploying this code does not create credentials.
+### Deployment
 
-Use **Visit** on the latest successful Production deployment, then append `/crm/login` to its address. An older deployment URL keeps its older code and settings. If the locked setup message persists, check the variable names, length requirements, Production scope, and whether the deployment was created after the settings were saved. Do not share their values when asking for help. Vercel may require its own account sign-in before the application page is visible.
+Apply `docs/sql/crm-team.sql` and `docs/sql/crm-owner-login.sql` to the CRM Postgres database before deploying. Configure `ORSTORAGE_DATABASE_URL` (or `DATABASE_URL`), `CRM_OWNER_EMAIL`, `CRM_PUBLIC_URL` (the HTTPS site origin), `CRM_SESSION_SECRET` (at least 32 random characters), `SMTP_EMAIL` and `SMTP_PASSWORD` on the server. Preview deployments cannot access this database. Keep secrets out of source control and public environment variables. Password sign-ins and setup requests use shared database rate limits.
 
-Use a password manager to generate and retain both values. For the session secret, you can alternatively run this command on your own trusted machine:
-
-```sh
-openssl rand -hex 32
-```
-
-Do not put either value in chat, source files, Git commits, or a variable beginning with `NEXT_PUBLIC_`. This workspace cannot configure your Vercel secrets for you. To reset the owner password or rotate the session secret, change the corresponding value in Vercel and redeploy. Rotation invalidates existing sessions for subsequent requests.
-
-When configured, visiting `/crm` without a valid session redirects to `/crm/login`. Sign-in is checked on the server for each workspace request. Successful sign-in sets a signed, two-hour `HttpOnly` cookie with `SameSite=Strict` and `Secure` in production. Login and logout accept same-origin POST requests. Login attempts have a best-effort per-process throttle; it is not a durable, shared rate limit across Vercel instances.
+When `CRM_OWNER_EMAIL` is absent, the older standalone mode uses `CRM_OWNER_PASSWORD` (20–1,024 characters) and `CRM_SESSION_SECRET`. That mode has a two-hour session and no username or recovery form.
 
 **Older deployments need separate attention.** Existing Vercel preview and deployment URLs keep their old build, including any earlier unrestricted CRM page. Protect or delete those deployments through Vercel; a new commit does not change them. Existing open tabs can also retain their loaded dashboard until refreshed or navigated away.
 
@@ -38,7 +27,7 @@ npm ci --cache /workspace/.cache/npm --no-audit --no-fund
 npm run dev -- --hostname 0.0.0.0
 ```
 
-Provide both owner-access variables through your local process environment before starting the server. Do not commit their values. Without valid values, `/crm` redirects to the locked setup page at `/crm/login`, which has no sign-in form. Direct sign-in POST requests remain blocked with 404.
+Provide local test credentials through the process environment before starting the server. Without valid settings, `/crm/login` shows a locked page and rejects sign-in.
 
 After signing in, the dashboard starts with clearly labeled fictional sample records. Choose **Start empty** to clear them before entering your own records.
 

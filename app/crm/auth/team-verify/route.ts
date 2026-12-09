@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { isSameOrigin, privateHeaders, sessionCookieName, sessionCookieOptions } from "@/lib/crm-auth";
+import { isSameOrigin, privateHeaders } from "@/lib/crm-auth";
+import { clearOwnerSession } from "@/lib/crm-owner-login";
 import { clearTeamSession, consumeTeamLink, teamSessionCookie, teamSessionOptions } from "@/lib/crm-team-auth";
 import { readSmallBody, validToken } from "@/lib/portal-auth";
 
@@ -61,7 +62,7 @@ export async function POST(request: Request) {
     const response = NextResponse.redirect(new URL("/crm", request.url), { status: 303, headers });
     await clearTeamSession(response);
     response.cookies.set(teamSessionCookie, session, teamSessionOptions());
-    response.cookies.set(sessionCookieName(), "", { ...sessionCookieOptions(), maxAge: 0, expires: new Date(0) });
+    await clearOwnerSession(response);
     return response;
   } catch {
     return invalidLink(request);
